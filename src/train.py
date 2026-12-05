@@ -118,84 +118,89 @@ def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=No
 
     n_hold = max(MIN_HOLDOUT, int(len(y) * HOLDOUT_FRAC))
     Xd, yd, Xh, yh = X.iloc[:-n_hold], y.iloc[:-n_hold], X.iloc[-n_hold:], y.iloc[-n_hold:]
+    base_brier = float(brier_score_loss(yh, base.iloc[-n_hold:]))
+    const_brier = float(brier_score_loss(yh, np.full(len(yh), yd.mean())))
     (C, w), cv = select_params(Xd, yd)
-    cand = BaselineBlend(C=C, w=w).fit(Xd, yd)
-    p = cand.predict_proba(Xh)[:, 1]
-    m = classification_metrics(yh, p)
-    m["baseline_brier"] = float(brier_score_loss(yh, base.iloc[-n_hold:]))
-    m["constant_rate_brier"] = float(brier_score_loss(yh, np.full(len(yh), yd.mean())))
-
     incumbent = registry.load_serving(d)
-    cmp = {}
-    if incumbent:
-        inc_model, inc_meta = incumbent
-        mask = (dates.iloc[-n_hold:] > inc_meta["trained_through"]).to_numpy()
-        cmp = {"incumbent_version": inc_meta["version"], "comparable_rows": int(mask.sum())}
-        if mask.sum() >= MIN_COMPARABLE:
-            cmp["incumbent_brier"] = float(brier_score_loss(yh[mask], inc_model.predict_proba(Xh[mask])[:, 1]))
-            cmp["candidate_brier_comparable"] = float(brier_score_loss(yh[mask], p[mask]))
-    gate = quality_gate(len(yh), p, m["brier"], m["baseline_brier"],
-                        cmp.get("candidate_brier_comparable"), cmp.get("incumbent_brier"))
+    lineage = {"data_version": data_version, "data_sha256": data_sha, "data_md5": data_md5,
+               "trigger": trigger, "trigger_evidence_id": trigger_evidence_id}
 
-    # Passing config is refit on all labeled rows (recent data matters); failing candidate kept as evaluated.
-    if gate["passed"]:
-        model, last_pos = BaselineBlend(C=C, w=w).fit(X, y), df.index.get_loc(X.index[-1])
-    else:
-        model, last_pos = cand, df.index.get_loc(Xd.index[-1])
-    trained_through = df["date"].iloc[last_pos + 1]  # label of the last fitted row uses the next close
+    def attempt(w, role):
+        """Fit, evaluate on holdout, gate, register, log to MLflow, promote or reject."""
+        cand = BaselineBlend(C=C, w=w).fit(Xd, yd)
+        p = cand.predict_proba(Xh)[:, 1]
+        m = {**classification_metrics(yh, p), "baseline_brier": base_brier, "constant_rate_brier": const_brier}
+        cmp = {}
+        if incumbent:
+            inc_model, inc_meta = incumbent
+            mask = (dates.iloc[-n_hold:] > inc_meta["trained_through"]).to_numpy()
+            cmp = {"incumbent_version": inc_meta["version"], "comparable_rows": int(mask.sum())}
+            if mask.sum() >= MIN_COMPARABLE:
+                cmp["incumbent_brier"] = float(brier_score_loss(yh[mask], inc_model.predict_proba(Xh[mask])[:, 1]))
+                cmp["candidate_brier_comparable"] = float(brier_score_loss(yh[mask], p[mask]))
+        gate = quality_gate(len(yh), p, m["brier"], base_brier,
+                            cmp.get("candidate_brier_comparable"), cmp.get("incumbent_brier"))
+        # Passing config is refit on all labeled rows (recent data matters); failing candidate kept as evaluated.
+        if gate["passed"]:
+            model, last_pos = BaselineBlend(C=C, w=w).fit(X, y), df.index.get_loc(X.index[-1])
+        else:
+            model, last_pos = cand, df.index.get_loc(Xd.index[-1])
+        trained_through = df["date"].iloc[last_pos + 1]  # label of the last fitted row uses the next close
+        version = registry.next_version(d)
+        with mlflow.start_run(run_name=version) as run:
+            meta = registry.add_version(model, {
+                "version": version, "role": role, "created_at": registry.now_utc(),
+                "trained_through": trained_through, **lineage, "features": FEATURES, "C": C, "w": w,
+                "metrics": m, "comparison": cmp, "gate": gate, "mlflow_run_id": run.info.run_id,
+                "git_sha": git_sha()}, d)
+            mlflow.log_params({"model": "BaselineBlend(StandardScaler+LogisticRegression)", "role": role,
+                               "C": C, "w": w, "C_grid": list(C_GRID), "w_grid": list(W_GRID),
+                               "cv_folds": CV_FOLDS, "features": ",".join(FEATURES), "n_train": len(yd),
+                               "n_holdout": len(yh), "holdout_frac": HOLDOUT_FRAC, "min_holdout": MIN_HOLDOUT,
+                               "incumbent_tol": INCUMBENT_TOL, "refit_on_all": gate["passed"]})
+            mlflow.log_metrics({**{f"holdout_{k}": v for k, v in m.items()},
+                                **{f"cv_brier_C{c}_w{wt}": s for (c, wt), s in cv.items()},
+                                **{k: v for k, v in cmp.items() if isinstance(v, float)}})
+            tags = {"model_version": version, "model_sha256": meta["sha256"], "trained_through": trained_through,
+                    "role": role, "gate_passed": gate["passed"], "git_sha": meta["git_sha"], **lineage}
+            mlflow.set_tags({k: v for k, v in tags.items() if v is not None})
+            mlflow.log_artifacts(str(d / version), artifact_path="artifact")
+            mlflow.log_dict(gate, "gate.json")
+            mlflow.sklearn.log_model(model, "model", registered_model_name=EXPERIMENT,
+                                     signature=infer_signature(Xh, p), input_example=Xh.head(2))
+            mv = max(mlflow.MlflowClient().search_model_versions(f"run_id='{run.info.run_id}'"),
+                     key=lambda v: int(v.version))
+            if gate["passed"]:
+                registry.promote(version, f"quality gate passed ({role})", d)
+                serving = registry.load_serving(d)
+                if not serving or serving[1]["version"] != version:
+                    raise RuntimeError(f"promoted {version} but serving is {serving and serving[1]['version']}")
+                mlflow.MlflowClient().set_registered_model_alias(EXPERIMENT, "serving", mv.version)
+                mlflow.set_tag("deployment", "promoted")
+                write_manifest(version, d, evidence, mv.version)
+            else:
+                failed = [c["name"] for c in gate["checks"] if not c["passed"]]
+                registry.reject(version, "quality gate failed: " + ",".join(failed), d)
+                mlflow.set_tag("deployment", "rejected")
+        out = {**result, "status": "promoted" if gate["passed"] else "rejected", "role": role,
+               "version": version, "sha256": meta["sha256"], "trained_through": trained_through, "C": C, "w": w,
+               "metrics": m, "comparison": cmp, "gate": gate, "mlflow_run_id": run.info.run_id,
+               "mlflow_model_version": mv.version, "serving": registry.load(d)["serving"]}
+        evidence.mkdir(parents=True, exist_ok=True)
+        with open(evidence / "mlflow_runs.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"timestamp_utc": registry.now_utc(), **out}) + "\n")
+        return out
 
     import mlflow
     from mlflow.models import infer_signature
     mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", (REPO / "mlruns").as_uri()))
     mlflow.set_experiment(EXPERIMENT)
-    version = registry.next_version(d)
-    with mlflow.start_run(run_name=version) as run:
-        meta = registry.add_version(model, {
-            "version": version, "created_at": registry.now_utc(), "trained_through": trained_through,
-            "data_version": data_version, "data_sha256": data_sha, "data_md5": data_md5,
-            "features": FEATURES, "C": C, "w": w, "metrics": m, "comparison": cmp, "gate": gate,
-            "mlflow_run_id": run.info.run_id, "trigger": trigger, "trigger_evidence_id": trigger_evidence_id,
-            "git_sha": git_sha()}, d)
-        mlflow.log_params({"model": "BaselineBlend(StandardScaler+LogisticRegression)", "C": C, "w": w,
-                           "C_grid": list(C_GRID), "w_grid": list(W_GRID),
-                           "cv_folds": CV_FOLDS, "features": ",".join(FEATURES), "n_train": len(yd),
-                           "n_holdout": len(yh), "holdout_frac": HOLDOUT_FRAC, "min_holdout": MIN_HOLDOUT,
-                           "incumbent_tol": INCUMBENT_TOL, "refit_on_all": gate["passed"]})
-        mlflow.log_metrics({**{f"holdout_{k}": v for k, v in m.items()},
-                            **{f"cv_brier_C{c}_w{wt}": s for (c, wt), s in cv.items()},
-                            **{k: v for k, v in cmp.items() if isinstance(v, float)}})
-        tags = {"model_version": version, "model_sha256": meta["sha256"], "data_version": data_version,
-                "data_sha256": data_sha, "data_md5": data_md5, "trained_through": trained_through,
-                "trigger": trigger, "trigger_evidence_id": trigger_evidence_id,
-                "gate_passed": gate["passed"], "git_sha": meta["git_sha"]}
-        mlflow.set_tags({k: v for k, v in tags.items() if v is not None})
-        mlflow.log_artifacts(str(d / version), artifact_path="artifact")
-        mlflow.log_dict(gate, "gate.json")
-        mlflow.sklearn.log_model(model, "model", registered_model_name=EXPERIMENT,
-                                 signature=infer_signature(Xh, p), input_example=Xh.head(2))
-        mv = max(mlflow.MlflowClient().search_model_versions(f"run_id='{run.info.run_id}'"),
-                 key=lambda v: int(v.version))
-        if gate["passed"]:
-            registry.promote(version, "quality gate passed", d)
-            serving = registry.load_serving(d)
-            if not serving or serving[1]["version"] != version:
-                raise RuntimeError(f"promoted {version} but serving is {serving and serving[1]['version']}")
-            mlflow.MlflowClient().set_registered_model_alias(EXPERIMENT, "serving", mv.version)
-            mlflow.set_tag("deployment", "promoted")
-            write_manifest(version, d, evidence, mv.version)
-        else:
-            failed = [c["name"] for c in gate["checks"] if not c["passed"]]
-            registry.reject(version, "quality gate failed: " + ",".join(failed), d)
-            mlflow.set_tag("deployment", "rejected")
-
-    result.update(status="promoted" if gate["passed"] else "rejected", version=version, sha256=meta["sha256"],
-                  trained_through=trained_through, C=C, w=w, metrics=m, comparison=cmp, gate=gate,
-                  mlflow_run_id=run.info.run_id, mlflow_model_version=mv.version,
-                  serving=registry.load(d)["serving"])
-    evidence.mkdir(parents=True, exist_ok=True)
-    with open(evidence / "mlflow_runs.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps({"timestamp_utc": registry.now_utc(), **result}) + "\n")
-    return result
+    res = attempt(w, "candidate")
+    if res["status"] == "rejected" and incumbent is None and w != 0:
+        # Never leave the service without a model: deploy the baseline-equivalent (w=0) through the same gate.
+        res["fallback"] = attempt(0.0, "baseline_fallback")
+        res["serving"] = res["fallback"]["serving"]
+    return res
 
 
 def write_manifest(version, d, evidence, mlflow_model_version):

@@ -93,13 +93,33 @@ def test_promote_then_reject_keeps_incumbent(env, monkeypatch):
     assert [x["status"] for x in runs] == ["promoted", "rejected"]
 
 
-def test_candidate_worse_than_baseline_is_rejected(env):
-    r = tr.train(bars(700), **env)  # pure random walk: nothing to learn
-    if r["status"] == "rejected":
-        assert any(not c["passed"] for c in r["gate"]["checks"])
-        assert registry.load(env["d"])["serving"] is None
-    else:  # gate is honest either way: promotion only if it beat the baseline
-        assert r["metrics"]["brier"] <= r["metrics"]["baseline_brier"]
+def test_failed_candidate_without_incumbent_deploys_baseline_fallback(env, monkeypatch):
+    monkeypatch.setattr(tr, "select_params", lambda X, y: ((0.01, 1.0), {(0.01, 1.0): 0.25}))
+    real_gate, calls = tr.quality_gate, []
+
+    def fail_first(*a, **k):  # the ML candidate fails, the fallback is judged by the real gate
+        calls.append(1)
+        g = real_gate(*a, **k)
+        return {**g, "passed": False} if len(calls) == 1 else g
+    monkeypatch.setattr(tr, "quality_gate", fail_first)
+    r = tr.train(bars(700), **env)
+    assert r["status"] == "rejected" and r["version"] == "nvda-v1"
+    fb = r["fallback"]
+    assert fb["status"] == "promoted" and fb["role"] == "baseline_fallback" and fb["w"] == 0.0
+    assert fb["metrics"]["brier"] == pytest.approx(fb["metrics"]["baseline_brier"], abs=1e-12)
+    assert registry.load_serving(env["d"])[1]["version"] == "nvda-v2" == r["serving"]
+    assert registry.load(env["d"])["versions"]["nvda-v1"]["status"] == "rejected"
+
+
+def test_failed_candidate_with_incumbent_keeps_incumbent_no_fallback(env, monkeypatch):
+    tr.train(baseline_beating(700), **env)  # some model serves (candidate or fallback)
+    serving = registry.load(env["d"])["serving"]
+    n = len(registry.load(env["d"])["versions"])
+    real_gate = tr.quality_gate
+    monkeypatch.setattr(tr, "quality_gate", lambda *a, **k: {**real_gate(*a, **k), "passed": False})
+    r = tr.train(baseline_beating(700), **env)
+    assert r["status"] == "rejected" and "fallback" not in r
+    assert registry.load(env["d"])["serving"] == serving and len(registry.load(env["d"])["versions"]) == n + 1
 
 
 def two_promoted(env, monkeypatch):
