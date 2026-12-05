@@ -16,6 +16,8 @@ RUN useradd --uid 10001 --create-home app \
     && ln -s /data /app/data
 
 COPY . .
+# container-path defaults (same as .env.example) so the image also runs standalone; compose/.env override them
+ENV DATASET_PATH=/data/nvda.csv EVIDENCE_PATH=/evidence MODEL_DIR=/models MLFLOW_TRACKING_URI=file:///mlruns
 ARG GIT_SHA=unknown
 ENV GIT_SHA=$GIT_SHA
 USER app
