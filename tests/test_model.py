@@ -32,6 +32,19 @@ def baseline_beating(n):
     return df.to_dict("records")
 
 
+# ---- model ----
+def test_blend_w0_is_exactly_the_instructor_baseline():
+    from src.features import baseline_prob, make_labels
+    from src.model import BaselineBlend
+    df = synthetic(300)
+    X = build_features(df)
+    m = X.notna().all(axis=1)
+    model = BaselineBlend(C=0.01, w=0.0).fit(X[m], make_labels(df)[m].fillna(0))
+    np.testing.assert_array_equal(model.predict_proba(X[m])[:, 1], baseline_prob(df)[m].to_numpy())
+    p1 = BaselineBlend(C=0.01, w=1.0).fit(X[m], make_labels(df)[m].fillna(0)).predict_proba(X[m])
+    assert np.all((p1 >= 0) & (p1 <= 1)) and np.allclose(p1.sum(axis=1), 1)
+
+
 # ---- quality gate (pure) ----
 def test_gate_rejects_worse_than_baseline():
     g = tr.quality_gate(100, [0.5] * 100, cand_brier=0.26, baseline_brier=0.25)
@@ -91,9 +104,9 @@ def test_candidate_worse_than_baseline_is_rejected(env):
 
 def two_promoted(env, monkeypatch):
     data = baseline_beating(700)
-    tr.train(data[:600], **env)
-    real_gate = tr.quality_gate  # force v2 through: these tests are about fallback, not the gate
+    real_gate = tr.quality_gate  # force both through: these tests are about fallback, not the gate
     monkeypatch.setattr(tr, "quality_gate", lambda *a, **k: {**real_gate(*a, **k), "passed": True})
+    tr.train(data[:600], **env)
     tr.train(data, **env)
 
 

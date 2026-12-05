@@ -13,15 +13,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score_loss, log_loss, roc_auc_score
 from sklearn.model_selection import TimeSeriesSplit
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 
 from src import registry
 from src.data import canonical_sha256, load_csv, validate_bars
 from src.features import FEATURES, baseline_prob, build_features, make_labels
+from src.model import BaselineBlend
 
 log = logging.getLogger(__name__)
 REPO = Path(__file__).resolve().parents[1]
@@ -31,14 +29,12 @@ MIN_LABELED_ROWS = 300   # >= 1 year of trading days after 60-day feature warm-u
 HOLDOUT_FRAC = 0.2       # most recent 20% never used for model selection
 MIN_HOLDOUT = 60         # Brier on fewer days is too noisy to gate on
 C_GRID = (0.001, 0.01, 0.1, 1.0)
+W_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)  # weight on logistic regression vs baseline
 CV_FOLDS = 5             # expanding-window walk-forward folds on the pre-holdout part
 MIN_COMPARABLE = 60      # holdout days out-of-sample for the incumbent needed to compare
 INCUMBENT_TOL = 0.002    # newer model may replace incumbent if not worse by more than this (noise level)
+EPS = 1e-9               # float tolerance: w=0 reproduces the baseline exactly
 EXPERIMENT = "nvda-direction"
-
-
-def make_model(C):
-    return make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=1000))
 
 
 def labeled_dataset(df):
@@ -47,12 +43,16 @@ def labeled_dataset(df):
     return X[m], y[m].astype(int), base[m], df["date"][m]
 
 
-def select_C(X, y):
-    scores = {}
-    for C in C_GRID:
-        folds = TimeSeriesSplit(n_splits=CV_FOLDS).split(X)
-        scores[C] = float(np.mean([brier_score_loss(y.iloc[te], make_model(C).fit(X.iloc[tr], y.iloc[tr])
-                                                    .predict_proba(X.iloc[te])[:, 1]) for tr, te in folds]))
+def select_params(X, y):
+    """Choose (C, w) by mean Brier over expanding-window walk-forward folds."""
+    losses = {(C, w): [] for C in C_GRID for w in W_GRID}
+    for tr, te in TimeSeriesSplit(n_splits=CV_FOLDS).split(X):
+        for C in C_GRID:
+            m = BaselineBlend(C=C).fit(X.iloc[tr], y.iloc[tr])
+            for w in W_GRID:
+                m.w = w
+                losses[(C, w)].append(brier_score_loss(y.iloc[te], m.predict_proba(X.iloc[te])[:, 1]))
+    scores = {k: float(np.mean(v)) for k, v in losses.items()}
     return min(scores, key=scores.get), scores
 
 
@@ -71,8 +71,8 @@ def quality_gate(n_holdout, probs, cand_brier, baseline_brier, cand_brier_cmp=No
         {"name": "holdout_size", "value": n_holdout, "threshold": MIN_HOLDOUT, "passed": n_holdout >= MIN_HOLDOUT},
         {"name": "probabilities_valid", "value": bool(all(math.isfinite(p) and 0 <= p <= 1 for p in probs)),
          "threshold": True, "passed": bool(all(math.isfinite(p) and 0 <= p <= 1 for p in probs))},
-        {"name": "beats_baseline_brier", "value": cand_brier, "threshold": baseline_brier,
-         "passed": cand_brier <= baseline_brier},
+        {"name": "not_worse_than_baseline", "value": cand_brier, "threshold": baseline_brier,
+         "passed": cand_brier <= baseline_brier + EPS},
     ]
     if incumbent_brier is not None:
         checks.append({"name": "not_worse_than_incumbent", "value": cand_brier_cmp,
@@ -118,8 +118,8 @@ def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=No
 
     n_hold = max(MIN_HOLDOUT, int(len(y) * HOLDOUT_FRAC))
     Xd, yd, Xh, yh = X.iloc[:-n_hold], y.iloc[:-n_hold], X.iloc[-n_hold:], y.iloc[-n_hold:]
-    C, cv = select_C(Xd, yd)
-    cand = make_model(C).fit(Xd, yd)
+    (C, w), cv = select_params(Xd, yd)
+    cand = BaselineBlend(C=C, w=w).fit(Xd, yd)
     p = cand.predict_proba(Xh)[:, 1]
     m = classification_metrics(yh, p)
     m["baseline_brier"] = float(brier_score_loss(yh, base.iloc[-n_hold:]))
@@ -139,7 +139,7 @@ def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=No
 
     # Passing config is refit on all labeled rows (recent data matters); failing candidate kept as evaluated.
     if gate["passed"]:
-        model, last_pos = make_model(C).fit(X, y), df.index.get_loc(X.index[-1])
+        model, last_pos = BaselineBlend(C=C, w=w).fit(X, y), df.index.get_loc(X.index[-1])
     else:
         model, last_pos = cand, df.index.get_loc(Xd.index[-1])
     trained_through = df["date"].iloc[last_pos + 1]  # label of the last fitted row uses the next close
@@ -153,15 +153,16 @@ def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=No
         meta = registry.add_version(model, {
             "version": version, "created_at": registry.now_utc(), "trained_through": trained_through,
             "data_version": data_version, "data_sha256": data_sha, "data_md5": data_md5,
-            "features": FEATURES, "C": C, "metrics": m, "comparison": cmp, "gate": gate,
+            "features": FEATURES, "C": C, "w": w, "metrics": m, "comparison": cmp, "gate": gate,
             "mlflow_run_id": run.info.run_id, "trigger": trigger, "trigger_evidence_id": trigger_evidence_id,
             "git_sha": git_sha()}, d)
-        mlflow.log_params({"model": "StandardScaler+LogisticRegression", "C": C, "C_grid": list(C_GRID),
+        mlflow.log_params({"model": "BaselineBlend(StandardScaler+LogisticRegression)", "C": C, "w": w,
+                           "C_grid": list(C_GRID), "w_grid": list(W_GRID),
                            "cv_folds": CV_FOLDS, "features": ",".join(FEATURES), "n_train": len(yd),
                            "n_holdout": len(yh), "holdout_frac": HOLDOUT_FRAC, "min_holdout": MIN_HOLDOUT,
                            "incumbent_tol": INCUMBENT_TOL, "refit_on_all": gate["passed"]})
         mlflow.log_metrics({**{f"holdout_{k}": v for k, v in m.items()},
-                            **{f"cv_brier_C_{c}": s for c, s in cv.items()},
+                            **{f"cv_brier_C{c}_w{wt}": s for (c, wt), s in cv.items()},
                             **{k: v for k, v in cmp.items() if isinstance(v, float)}})
         tags = {"model_version": version, "model_sha256": meta["sha256"], "data_version": data_version,
                 "data_sha256": data_sha, "data_md5": data_md5, "trained_through": trained_through,
@@ -188,7 +189,7 @@ def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=No
             mlflow.set_tag("deployment", "rejected")
 
     result.update(status="promoted" if gate["passed"] else "rejected", version=version, sha256=meta["sha256"],
-                  trained_through=trained_through, C=C, metrics=m, comparison=cmp, gate=gate,
+                  trained_through=trained_through, C=C, w=w, metrics=m, comparison=cmp, gate=gate,
                   mlflow_run_id=run.info.run_id, mlflow_model_version=mv.version,
                   serving=registry.load(d)["serving"])
     evidence.mkdir(parents=True, exist_ok=True)
