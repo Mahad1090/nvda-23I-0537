@@ -1,5 +1,5 @@
 {
-  "serving": "nvda-v2",
+  "serving": "nvda-v3",
   "versions": {
     "nvda-v1": {
       "version": "nvda-v1",
@@ -132,6 +132,83 @@
       "path": "nvda-v2/model.joblib",
       "sha256": "fca892f3641ebb87b195f162b29c8de2ce34eb9f6445aa8e9f0dcccdeeae6563",
       "status": "promoted"
+    },
+    "nvda-v3": {
+      "version": "nvda-v3",
+      "role": "candidate",
+      "created_at": "2026-12-05T05:59:36Z",
+      "trained_through": "2018-02-07",
+      "data_version": "data-v2",
+      "data_sha256": "6037638e0fd9636d2809a520d7210c8c74c55f47d76f0d87f249b85ff44acbd8",
+      "data_md5": "42b763422347afac23e5491c4f9b03a7",
+      "trigger": "manual",
+      "trigger_evidence_id": null,
+      "features": [
+        "r1",
+        "r2",
+        "r5",
+        "r20",
+        "vol10",
+        "vol20",
+        "range",
+        "body",
+        "vz",
+        "ma20",
+        "up60"
+      ],
+      "C": 0.001,
+      "w": 0.75,
+      "metrics": {
+        "brier": 0.2459650178062382,
+        "log_loss": 0.6850496297066881,
+        "accuracy": 0.5690376569037657,
+        "up_rate": 0.5690376569037657,
+        "n": 239.0,
+        "balanced_accuracy": 0.5,
+        "roc_auc": 0.4882924043403769,
+        "baseline_brier": 0.24993142724314274,
+        "constant_rate_brier": 0.24646919709867204
+      },
+      "comparison": {
+        "incumbent_version": "nvda-v2",
+        "comparable_rows": 239,
+        "incumbent_brier": 0.24993142724314274,
+        "candidate_brier_comparable": 0.2459650178062382
+      },
+      "gate": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "holdout_size",
+            "value": 239,
+            "threshold": 60,
+            "passed": true
+          },
+          {
+            "name": "probabilities_valid",
+            "value": true,
+            "threshold": true,
+            "passed": true
+          },
+          {
+            "name": "not_worse_than_baseline",
+            "value": 0.2459650178062382,
+            "threshold": 0.24993142724314274,
+            "passed": true
+          },
+          {
+            "name": "not_worse_than_incumbent",
+            "value": 0.2459650178062382,
+            "threshold": 0.2519314272431427,
+            "passed": true
+          }
+        ]
+      },
+      "mlflow_run_id": "994ea3b5d6f84d93b6e21de9bb58b435",
+      "git_sha": "4d2831e05f67c71c9cad59db90b2fc15368ce928",
+      "path": "nvda-v3/model.joblib",
+      "sha256": "172f20042b94b2f40b6a9ece8d661dd8bf5468d4aa49c66597c2e19aaa374de9",
+      "status": "promoted"
     }
   },
   "history": [
@@ -148,6 +225,13 @@
       "version": "nvda-v2",
       "previous_serving": null,
       "reason": "quality gate passed (baseline_fallback)"
+    },
+    {
+      "timestamp_utc": "2026-12-05T05:59:41Z",
+      "action": "PROMOTE",
+      "version": "nvda-v3",
+      "previous_serving": "nvda-v2",
+      "reason": "quality gate passed (candidate)"
     }
   ]
 }
