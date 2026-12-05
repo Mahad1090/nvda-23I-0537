@@ -11,7 +11,7 @@ def test_snapshot_is_write_once(tmp_path):
     ev = Evidence(tmp_path, "23I-0537")
     ev.archive_snapshot("evt-1", b'{"bars":[1]}')
     ev.archive_snapshot("evt-1", b'{"bars":[2]}')  # later repaired snapshot
-    assert (tmp_path / "snapshots" / "evt-1.json").read_bytes() == b'{"bars":[1]}'
+    assert (tmp_path / "snapshots" / "offline" / "evt-1.json").read_bytes() == b'{"bars":[1]}'
 
 
 def test_event_and_outbox_envelope(tmp_path):
@@ -35,3 +35,11 @@ def test_oversized_details_truncated(tmp_path):
     (_, pending), = ev.pending_outbox()
     assert pending["payload"]["details"]["truncated"] is True
     assert len(json.dumps(pending["payload"])) < 64 * 1024
+
+
+def test_non_finite_numbers_become_null(tmp_path):
+    import numpy as np
+    ev = Evidence(tmp_path, "r")
+    rec = ev.event("s", "e", "DRIFT_CHECK", "OK", None, {"a": float("inf"), "b": np.float64("nan"), "c": np.int64(3)})
+    assert rec["details"] == {"a": None, "b": None, "c": 3}
+    assert json.loads((tmp_path / "agent_events.jsonl").read_text())["details"] == {"a": None, "b": None, "c": 3}

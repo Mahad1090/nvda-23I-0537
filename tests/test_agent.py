@@ -1,0 +1,263 @@
+"""Agent against the mock instructor API over real HTTP."""
+import json
+import socket
+import threading
+import time
+
+import pytest
+import requests
+import uvicorn
+
+from src import metrics
+from src.agent import Agent
+from src.config import load_config
+from src.data import canonical_sha256
+from src.mock_server import MockMarket, create_app, shift_volatility
+from tests.test_features import synthetic
+
+TOKEN = "test-token-SECRET"
+PRED_KEYS = {"timestamp_utc", "roll_no", "session_id", "event_id", "attempt_no", "payload", "http_status",
+             "receipt", "error"}
+
+
+def native_bars(n=820):
+    return json.loads(synthetic(n).to_json(orient="records"))
+
+
+def serve(m):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    server = uvicorn.Server(uvicorn.Config(create_app(m), host="127.0.0.1", port=port, log_level="error"))
+    threading.Thread(target=server.run, daemon=True).start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    return server, f"http://127.0.0.1:{port}"
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", (tmp_path / "mlruns").as_uri())
+    servers = []
+
+    def make(bars=None, warmup=790, token=TOKEN, bars_limit=750, model_dir=None, **mock_kw):
+        bars = bars or native_bars()
+        session = mock_kw.pop("session", "mock-01")
+        m = MockMarket(bars, warmup=warmup, token=TOKEN, roll_no="23I-0537", session_id=session,
+                       window_s=60, **mock_kw)
+        server, url = serve(m)
+        servers.append(server)
+        cfg = load_config({"ROLL_NO": "23I-0537", "DATA_MODE": "replay", "MARKET_API_URL": url,
+                           "MARKET_API_TOKEN": token, "SESSION_ID": session, "BARS_LIMIT": str(bars_limit),
+                           "EVIDENCE_PATH": str(tmp_path / "evidence"),
+                           "MODEL_DIR": str(model_dir or tmp_path / "models")})
+        new_agent = lambda: Agent(cfg, sync=True, sleep=lambda s: None)  # noqa: E731
+        return m, new_agent(), new_agent, tmp_path / "evidence"
+    yield make
+    for s in servers:
+        s.should_exit = True
+
+
+def jsonl(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def actions(ev):
+    return [(e["event_id"], e["action"], e["outcome"]) for e in jsonl(ev / "agent_events.jsonl")]
+
+
+def test_full_replay(world):
+    m, a, _, ev = world()
+    a.tick()  # WAITING: warm-up
+    assert a.status["state"] == "WAITING" and (ev / "snapshots" / "mock-01" / "warmup.json").exists()
+    for _ in range(5):
+        m.open_next()
+        a.tick()
+        a.tick()  # repeated poll of the same event: no new decision
+        m.close()
+        a.tick()
+    m.finish()
+    a.tick()
+
+    assert len(m.predictions) == 5
+    lines = jsonl(ev / "predictions.jsonl")
+    assert len(lines) == 5 and all(set(x) == PRED_KEYS for x in lines)
+    for x in lines:
+        p = x["payload"]
+        served = json.loads((ev / "snapshots" / "mock-01" / f"{p['event_id']}.json").read_bytes())["bars"]
+        assert p["data_sha256"] == canonical_sha256(served)
+        assert p == m.predictions[p["event_id"]][0] and x["http_status"] == 201
+        assert p["status"] == "PREDICTED" and p["direction"] == ("UP" if p["probability_up"] > 0.5 else "DOWN")
+        assert p["trained_through"] <= p["as_of"] < p["target_date"]
+    drift_checks = {e["event_id"] for e, _ in m.evidence.values() if e["action"] == "DRIFT_CHECK"}
+    assert drift_checks == {f"evt-{i:04d}" for i in range(1, 6)}
+    assert len(jsonl(ev / "agent_receipts.jsonl")) == len(m.evidence)
+    perf = json.loads((ev / "performance.json").read_text())
+    assert perf["events"] == 5 and perf["coverage"] == 1.0 and perf["matured"] == 5
+    st = a.agent_status()
+    assert st["state"] == "FINISHED" and st["last_receipt_id"] and st["model_version"]
+    for f in ev.rglob("*"):
+        if f.is_file():
+            assert TOKEN.encode() not in f.read_bytes(), f
+
+
+def test_restart_resends_identical_payload(world, monkeypatch):
+    m, a, new_agent, ev = world()
+    a.tick()
+    m.open_next()
+    monkeypatch.setattr(a.client, "post_prediction", lambda p: (_ for _ in ()).throw(RuntimeError("crash")))
+    with pytest.raises(RuntimeError):
+        a.tick()  # decided + persisted, then crashed before sending
+    pending = json.loads((ev / "submissions" / "mock-01" / "evt-0001.json").read_text())["payload"]
+    b = new_agent()
+    b.tick()
+    assert m.predictions["evt-0001"][0] == pending and len(m.predictions) == 1
+
+
+def test_restart_recovers_lost_receipt_with_identical_retry(world):
+    m, a, new_agent, ev = world()
+    a.tick()
+    m.open_next()
+    a.tick()
+    original = m.predictions["evt-0001"][1]
+    sub_path = ev / "submissions" / "mock-01" / "evt-0001.json"
+    sub = json.loads(sub_path.read_text())
+    sub["receipt"] = None  # server accepted, response lost before we stored it
+    sub_path.write_text(json.dumps(sub))
+    b = new_agent()
+    b.tick()
+    assert json.loads(sub_path.read_text())["receipt"] == original
+    assert jsonl(ev / "predictions.jsonl")[-1]["http_status"] == 200
+
+
+def test_malformed_as_of_abstains_and_original_snapshot_kept(world):
+    m, a, _, ev = world()
+    a.tick()
+    before = metrics.VALIDATION_FAILURES._value.get()
+    m.open_next()
+    m.overrides[m.as_of()] = {**m.all[m.idx - 1], "close": None}
+    a.tick()
+    p = m.predictions["evt-0001"][0]
+    assert p["status"] == "ABSTAINED" and p["reason_code"] == "INVALID_DATA" and p["probability_up"] is None
+    assert metrics.VALIDATION_FAILURES._value.get() == before + 1
+    m.close()
+    a.tick()
+    m.overrides.clear()  # repaired in the next release
+    m.open_next()
+    a.tick()
+    assert m.predictions["evt-0002"][0]["status"] == "PREDICTED"
+    assert b'"close":null' in (ev / "snapshots" / "mock-01" / "evt-0001.json").read_bytes().replace(b" ", b"")
+    assert ("evt-0001", "VALIDATE", "FAILED") in actions(ev)
+
+
+def test_transient_errors_retried_then_accepted(world):
+    m, a, _, ev = world()
+    a.tick()
+    before = metrics.SUBMISSION_FAILURES._value.get()
+    m.faults = [503, 429]
+    m.open_next()
+    a.tick()
+    assert "evt-0001" in m.predictions
+    assert [x["http_status"] for x in jsonl(ev / "predictions.jsonl")] == [503, 429, 201]
+    assert metrics.SUBMISSION_FAILURES._value.get() == before + 2
+
+
+@pytest.mark.parametrize("code", [409, 422])
+def test_non_transient_errors_not_retried(world, code):
+    m, a, _, ev = world()
+    a.tick()
+    m.faults = [code]
+    m.open_next()
+    a.tick()
+    a.tick()
+    assert [x["http_status"] for x in jsonl(ev / "predictions.jsonl")] == [code]
+    assert "evt-0001" not in m.predictions
+
+
+def test_bad_token_is_config_error(world):
+    m, a, _, ev = world(token="wrong")
+    a.tick()
+    assert a.status["state"] == "CONFIG_ERROR" and not a.ready()
+
+
+def test_event_mismatch_discarded_then_processed(world):
+    m, a, _, ev = world()
+    a.tick()
+    m.open_next()
+    m.mismatch_once = True
+    assert a.tick() == 0.5 and not m.predictions
+    a.tick()
+    assert "evt-0001" in m.predictions and ("evt-0001", "FETCH", "EVENT_MISMATCH") in actions(ev)
+
+
+def test_insufficient_data_and_missing_model_abstain(world, tmp_path):
+    m, a, _, ev = world(bars_limit=30)
+    a.tick()
+    m.open_next()
+    a.tick()
+    assert m.predictions["evt-0001"][0]["reason_code"] == "INSUFFICIENT_DATA"
+
+    empty = tmp_path / "empty_models"
+    empty.mkdir()
+    (empty / "registry.json").write_text('{"serving": null, "versions": {}, "history": []}')
+    m2, a2, _, _ = world(model_dir=empty, session="mock-02")  # same volume, new session, same event ids
+    a2.tick()
+    m2.open_next()
+    a2.tick()
+    p = m2.predictions["evt-0001"][0]
+    assert p["reason_code"] == "MODEL_UNAVAILABLE" and p["model_version"] is None and not a2.ready()
+
+
+def test_drift_triggers_one_gated_retrain(world):
+    warmup = 790
+    bars = shift_volatility(native_bars(), warmup - 15, 4.0)
+    m, a, _, ev = world(bars=bars, warmup=warmup)
+    a.tick()
+    for _ in range(4):
+        m.open_next()
+        a.tick()
+        m.close()
+        a.tick()
+    acts = actions(ev)
+    names = [x[1] for x in acts]
+    assert ("evt-0001", "DRIFT_CHECK", "DETECTED") in acts
+    assert names.count("RETRAIN_REQUESTED") == 1  # one per drift episode
+    i = names.index("RETRAIN_REQUESTED")
+    tail = names[i:]
+    assert tail.index("TRAIN") < tail.index("QUALITY_CHECK")
+    assert "PROMOTE" in tail or "REJECT" in tail
+    sent = {e["action"] for e, _ in m.evidence.values()}
+    assert {"DRIFT_CHECK", "RETRAIN_REQUESTED", "TRAIN", "QUALITY_CHECK"} <= sent
+    assert all(p["drift_detected"] for p, _ in m.predictions.values())
+
+
+def test_blocked_retrain_stays_pending(world, monkeypatch):
+    from src import drift
+    real = drift.check
+    monkeypatch.setattr(drift, "check", lambda df, o: {**real(df, o), "detected": True})
+    m, a, _, ev = world(bars_limit=200)  # < 300 labeled rows visible
+    a.tick()
+    before = metrics.RETRAIN_BLOCKED._value.get()
+    for _ in range(2):
+        m.open_next()
+        a.tick()
+    assert metrics.RETRAIN_BLOCKED._value.get() == before + 2  # retried automatically on the next event
+    assert a.st["pending_retrain"] is not None
+    # both attempts are attributed to the triggering drift event (linked by trigger_evidence_id)
+    assert [x for x in actions(ev) if x[1] == "TRAIN"] == [("evt-0001", "TRAIN", "BLOCKED")] * 2
+
+
+def test_offline_makes_no_http_calls(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("offline mode made an HTTP call")
+    monkeypatch.setattr(requests.Session, "request", boom)
+    cfg = load_config({"ROLL_NO": "23I-0537", "EVIDENCE_PATH": str(tmp_path / "ev"),
+                       "MODEL_DIR": str(tmp_path / "models"), "DATASET_PATH": "data/nvda.csv"})
+    a = Agent(cfg)
+    a.run()
+    assert a.client is None and a.status["state"] == "OFFLINE_READY"
+    assert a.latest["status"] == "PREDICTED" and a.latest["event_id"] is None
+    assert not (tmp_path / "ev" / "state" / "offline.json").exists()
