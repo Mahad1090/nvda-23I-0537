@@ -3,6 +3,7 @@
 Usage: python -m src.train --data data/nvda.csv [--trigger manual]
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import logging
@@ -102,9 +103,17 @@ def git_sha():
         return os.environ.get("GIT_SHA") or "unknown"
 
 
-def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=None, evidence=None):
-    """Run one training attempt. Returns a result dict; status in promoted|rejected|blocked."""
+def train(bars, d=None, **kw):
+    """Run one training attempt. Returns a result dict; status in promoted|rejected|blocked.
+    Serialised across processes (agent retrain vs. `make train`) so versions and the registry never race."""
     d = Path(d or registry.model_dir())
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / ".train.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _train(bars, d=d, **kw)
+
+
+def _train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=None, evidence=None):
     evidence = Path(evidence or os.environ.get("EVIDENCE_PATH") or "evidence")
     df, issues = validate_bars(bars)
     data_sha = canonical_sha256(bars)
@@ -214,13 +223,35 @@ def write_manifest(version, d, evidence, mlflow_model_version):
         "git_sha": meta["git_sha"], "promoted_at": registry.now_utc()})
 
 
+def replay_history():
+    """In replay mode, the currently visible bars the agent has accumulated (None offline or before any poll)."""
+    from src.config import ConfigError, load_config
+    from src.evidence import Evidence
+    try:
+        cfg = load_config()
+    except ConfigError:  # e.g. host-side `make train` without ROLL_NO: plain CSV training
+        return None
+    if not cfg.replay:
+        return None
+    p = Evidence(cfg.evidence_path, cfg.roll_no, cfg.session_id).state_path
+    hist = json.loads(p.read_text(encoding="utf-8"))["history"] if p.exists() else {}
+    if not hist:
+        raise SystemExit(f"replay mode: no visible history yet in {p}")
+    return sorted(hist.values(), key=lambda b: b["date"])
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default=os.environ.get("DATASET_PATH") or "data/nvda.csv")
+    ap.add_argument("--data", help="CSV to train on (default: DATASET_PATH offline, visible replay history in replay)")
     ap.add_argument("--trigger", default="manual")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
-    r = train(load_csv(a.data), data_path=a.data, trigger=a.trigger)
+    bars = None if a.data else replay_history()
+    path = None
+    if bars is None:
+        path = a.data or os.environ.get("DATASET_PATH") or "data/nvda.csv"
+        bars = load_csv(path)
+    r = train(bars, data_path=path, trigger=a.trigger)
     print(json.dumps(r, indent=2))
     sys.exit(0 if r["status"] in ("promoted", "rejected", "blocked") else 1)
 

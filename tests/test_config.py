@@ -32,3 +32,10 @@ def test_replay_ok_strips_trailing_slash():
     cfg = load_config({**BASE, "DATA_MODE": "replay", "MARKET_API_URL": "https://x.example/",
                        "MARKET_API_TOKEN": "t", "SESSION_ID": "s"})
     assert cfg.replay and cfg.market_api_url == "https://x.example"
+
+
+def test_unset_mode_with_replay_credentials_means_replay():
+    creds = {"MARKET_API_URL": "https://x.example", "MARKET_API_TOKEN": "t", "SESSION_ID": "s"}
+    assert load_config({**BASE, **creds}).replay  # instructor .env may carry only these four keys
+    assert not load_config({**BASE, **creds, "DATA_MODE": "offline"}).replay  # explicit mode wins
+    assert not load_config({**BASE, "MARKET_API_URL": "https://x.example"}).replay

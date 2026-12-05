@@ -225,3 +225,6 @@ __marimo__/
 # raw multi-ticker source; only data/nvda.csv is used (tracked via DVC)
 all_stocks_5yr.csv
 mlruns/
+
+# training lock (models/.train.lock)
+.train.lock

@@ -180,3 +180,34 @@ def test_training_respects_chronology(env, monkeypatch):
     # the rejected candidate was fitted on rows < first_holdout: the last label it used is that day's close
     assert r["trained_through"] == data[first_holdout]["date"]
     assert r["status"] == "rejected" and "fallback" in r  # nothing serving -> baseline fallback attempted
+
+
+def test_training_is_serialised_across_processes(env):
+    import fcntl
+    import threading
+    env["d"].mkdir(parents=True)
+    with open(env["d"] / ".train.lock", "w") as held:  # stands in for another process training
+        fcntl.flock(held, fcntl.LOCK_EX)
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=tr.train(bars(200), **env)))
+        t.start()
+        t.join(0.5)
+        assert t.is_alive() and not out, "training must wait for the lock"
+    t.join(10)
+    assert out["r"]["status"] == "blocked"
+
+
+def test_make_train_in_replay_uses_visible_history(tmp_path, monkeypatch):
+    hist = {b["date"]: b for b in bars(80)}
+    state = tmp_path / "ev" / "state" / "s-1.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"history": dict(reversed(list(hist.items())))}))
+    for k, v in {"ROLL_NO": "23I-0537", "DATA_MODE": "replay", "MARKET_API_URL": "https://x.example",
+                 "MARKET_API_TOKEN": "t", "SESSION_ID": "s-1", "EVIDENCE_PATH": str(tmp_path / "ev")}.items():
+        monkeypatch.setenv(k, v)
+    got = tr.replay_history()
+    assert [b["date"] for b in got] == sorted(hist)
+    monkeypatch.setenv("DATA_MODE", "offline")
+    assert tr.replay_history() is None
+    monkeypatch.delenv("ROLL_NO")
+    assert tr.replay_history() is None  # host-side make train without config: CSV training

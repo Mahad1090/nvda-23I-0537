@@ -32,7 +32,9 @@ def load_config(env=None):
     roll = g("ROLL_NO")
     if not roll:
         errors.append("ROLL_NO is required")
-    mode = g("DATA_MODE", "offline").lower()
+    mode = g("DATA_MODE").lower()
+    if not mode:  # an instructor .env may carry only the replay credentials: never silently skip the replay
+        mode = "replay" if all(g(k) for k in ("MARKET_API_URL", "MARKET_API_TOKEN", "SESSION_ID")) else "offline"
     if mode not in ("offline", "replay"):
         errors.append(f"DATA_MODE must be offline or replay, got {mode!r}")
     try:

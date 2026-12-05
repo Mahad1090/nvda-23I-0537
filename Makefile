@@ -7,4 +7,4 @@ test:
 	$(PY) -m pytest -q
 
 train:
-	$(PY) -m src.train --data $(DATASET_PATH)
+	DATASET_PATH=$(DATASET_PATH) $(PY) -m src.train  # replay mode trains on the visible replay history

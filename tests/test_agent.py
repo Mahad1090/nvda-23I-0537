@@ -8,7 +8,7 @@ import pytest
 import requests
 import uvicorn
 
-from src import metrics
+from src import metrics, registry
 from src.agent import Agent
 from src.config import load_config
 from src.data import canonical_sha256
@@ -385,3 +385,14 @@ def test_unattended_run_loop(world):
         assert set(m.predictions) == {"evt-0001", "evt-0002"} and not a.ev.pending_outbox()
     finally:
         a.stop.set()
+
+
+def test_model_promoted_by_another_process_is_reloaded(world):
+    m, a, _, _ = world()
+    a.tick()
+    before = a.model_version
+    other = next(v for v, meta in registry.load(a.model_dir)["versions"].items()
+                 if meta["status"] == "promoted" and v != before)
+    registry.promote(other, "manual make train", a.model_dir)  # e.g. `docker compose exec app make train`
+    a.tick()
+    assert a.model_version == other != before

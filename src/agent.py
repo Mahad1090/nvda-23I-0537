@@ -76,6 +76,7 @@ class Agent:
                 registry.write_json_atomic(self.state_path, self.st)
 
     def reload_model(self):
+        self._pointer = registry.load(self.model_dir)["serving"]
         res = registry.load_serving(self.model_dir)
         with self.lock:
             self.serving = res
@@ -196,6 +197,9 @@ class Agent:
     # ---------- replay ----------
     def tick(self):
         """One poll iteration. Returns seconds to wait before the next one."""
+        if registry.load(self.model_dir)["serving"] != self._pointer:  # promoted outside this process (make train)
+            log.info("serving pointer changed, reloading model")
+            self.reload_model()
         r = self.client.session_info()
         if r.status in (401, 403):
             self._config_error("session", r)
