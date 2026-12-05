@@ -8,6 +8,14 @@
       "last_date": "2017-02-07",
       "dvc_md5": "41d3fbba2def36ad6d636518432a9d82",
       "canonical_sha256": "caf7b14a6b452542791968866b3df28db4b16e582e29d2b844c8854b5a45afd8"
+    },
+    {
+      "tag": "data-v2",
+      "rows": 1259,
+      "first_date": "2013-02-08",
+      "last_date": "2018-02-07",
+      "dvc_md5": "42b763422347afac23e5491c4f9b03a7",
+      "canonical_sha256": "6037638e0fd9636d2809a520d7210c8c74c55f47d76f0d87f249b85ff44acbd8"
     }
   ]
 }

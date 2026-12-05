@@ -34,3 +34,5 @@ A self-operating service that predicts P(next close > today's close) for NVDA, s
 
 ## Evolution
 _Changes to this plan are recorded below as they happen._
+
+- Step 2: DVC remote is an in-repo folder (`dvc-storage/`) so a fresh clone can `dvc pull` without credentials. Snapshots: `data-v1` = rows through 2017-02-07 (initial), `data-v2` = full history to 2018-02-07 (new data arrived). Hashes in `evidence/data_manifest.json`. Duplicate dates reject every copy.
