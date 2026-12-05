@@ -4,7 +4,7 @@
 
 A self-operating service that predicts **P(next NVDA close > current close)**. For every replay event it fetches bars from the instructor API, validates them, checks for drift, predicts or abstains, and submits exactly one decision with a receipt. Drift triggers automatic retraining behind a fixed quality gate. Everything is observable (Prometheus, Grafana, Alertmanager → Slack) and versioned (DVC, MLflow, model registry, GHCR image).
 
-**Live deployment (Azure Container Apps):** AZURE_URL_PENDING
+**Live deployment (Azure Container Apps):** https://nvda-23i-0537.wittywave-48e89af7.centralindia.azurecontainerapps.io
 Open it, enter the instructor API URL in the popup (plus token and session ID if given; the session is read from the server if left empty), and the agent starts polling and submitting by itself.
 **Image:** `ghcr.io/mahad1090/nvda-23i-0537` (tags `latest`, `sha-<commit>`, `0.7.0`).
 
