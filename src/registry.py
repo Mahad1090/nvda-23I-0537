@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 
 def model_dir():
-    return Path(os.environ.get("MODEL_DIR", "models"))
+    return Path(os.environ.get("MODEL_DIR") or "models")
 
 
 def now_utc():

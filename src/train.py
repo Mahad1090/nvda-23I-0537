@@ -99,13 +99,13 @@ def git_sha():
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, stderr=subprocess.DEVNULL,
                                        text=True).strip()
     except (OSError, subprocess.CalledProcessError):
-        return os.environ.get("GIT_SHA", "unknown")
+        return os.environ.get("GIT_SHA") or "unknown"
 
 
 def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=None, evidence=None):
     """Run one training attempt. Returns a result dict; status in promoted|rejected|blocked."""
     d = Path(d or registry.model_dir())
-    evidence = Path(evidence or os.environ.get("EVIDENCE_PATH", "evidence"))
+    evidence = Path(evidence or os.environ.get("EVIDENCE_PATH") or "evidence")
     df, issues = validate_bars(bars)
     data_sha = canonical_sha256(bars)
     data_version, data_md5 = data_version_of(data_path, data_sha)
@@ -193,7 +193,7 @@ def train(bars, data_path=None, trigger="manual", trigger_evidence_id=None, d=No
 
     import mlflow
     from mlflow.models import infer_signature
-    mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", (REPO / "mlruns").as_uri()))
+    mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI") or (REPO / "mlruns").as_uri())
     mlflow.set_experiment(EXPERIMENT)
     res = attempt(w, "candidate")
     if res["status"] == "rejected" and incumbent is None and w != 0:
@@ -216,7 +216,7 @@ def write_manifest(version, d, evidence, mlflow_model_version):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default=os.environ.get("DATASET_PATH", "data/nvda.csv"))
+    ap.add_argument("--data", default=os.environ.get("DATASET_PATH") or "data/nvda.csv")
     ap.add_argument("--trigger", default="manual")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
