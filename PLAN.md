@@ -1,0 +1,36 @@
+# PLAN — NVDA Market Intelligence (23I-0537)
+
+## Goal
+A self-operating service that predicts P(next close > today's close) for NVDA, submits one decision per replay event, detects drift, retrains behind a quality gate, and is fully observable.
+
+## Architecture (one app container + monitoring)
+- `src/data.py` — load CSV/API bars, validate (OHLC rules, duplicates, nulls, negative/fractional volume), canonical SHA-256.
+- `src/features.py` — past-only features from returns/ratios (split-invariant): lagged returns, rolling volatility, volume z-score, range.
+- `src/train.py` — logistic regression, chronological train/validation split, metrics (Brier, accuracy, balanced accuracy, AUC) vs historical-UP-rate baseline; logs to MLflow; writes model + manifest.
+- `src/agent.py` — poller: WAITING/OPEN/CLOSED/FINISHED state machine; fetch → validate → drift check → predict/abstain → submit with durable pending/receipt store; retrain on drift.
+- `src/api.py` — FastAPI: `/health`, `/ready`, `/prediction/latest`, `/metrics`, `/agent/status`.
+- `tests/` — pytest + local mock of the instructor API.
+- `compose.yaml` — app, Prometheus, Grafana, Alertmanager (→ Slack); named volumes for evidence/models.
+
+## Key policies (to be justified in DECISIONS.md)
+- Drift: KS test on recent vs training return distribution + rolling Brier on matured labels vs baseline.
+- Quality gate: candidate must beat baseline Brier on held-out recent window and not be worse than incumbent beyond a tolerance; otherwise reject and keep incumbent.
+- Abstain only on invalid/insufficient data or missing model.
+
+## Milestones
+1. Plan + repo setup
+2. Data validation + DVC snapshots (initial and changed)
+3. Features, training, MLflow, manifest
+4. Agent + API + mock server
+5. Tests
+6. Docker/Compose + monitoring + Slack alert
+7. GitHub Actions (test, build, publish to GHCR)
+8. Docs: README, DECISIONS, submission.json, prompts.jsonl, challenge.md
+
+## Risks
+- Development data (2013–2018) is unadjusted for later splits → use scale-free features only.
+- Malformed replay bars → validate, keep last valid history, abstain rather than fabricate.
+- Weak predictability of daily direction → calibrated probabilities near base rate are acceptable; optimise Brier.
+
+## Evolution
+_Changes to this plan are recorded below as they happen._
