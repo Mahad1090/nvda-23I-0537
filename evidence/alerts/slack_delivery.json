@@ -1,0 +1,106 @@
+{
+  "note": "Real Alertmanager -> Slack delivery during `make demo` (local mock replay: malformed bar at evt-0004, volatility shift from evt-0002). Webhook URL redacted: it is a compose secret read from .env, never stored.",
+  "demo_started_utc": "2026-12-05T07:13:09Z",
+  "receiver": {
+    "name": "slack",
+    "api_url": "<SLACK_WEBHOOK_URL>"
+  },
+  "prometheus_alerts": [
+    {
+      "labels": {
+        "alertname": "NvdaDataValidationFailures",
+        "instance": "app:8000",
+        "job": "nvda-app",
+        "severity": "warning"
+      },
+      "annotations": {
+        "description": "1 bar(s) failed validation in the last 15 min; affected events abstain with INVALID_DATA.",
+        "summary": "Malformed market data received"
+      },
+      "state": "firing",
+      "activeAt": "2026-12-05T07:15:19.169990439Z",
+      "value": "1.068e+00"
+    },
+    {
+      "labels": {
+        "alertname": "NvdaDriftDetected",
+        "instance": "app:8000",
+        "job": "nvda-app",
+        "severity": "warning"
+      },
+      "annotations": {
+        "description": "Drift episode active; the agent has requested automatic retraining (quality-gated).",
+        "summary": "Data/performance drift detected"
+      },
+      "state": "firing",
+      "activeAt": "2026-12-05T07:15:49.169990439Z",
+      "value": "1e+00"
+    }
+  ],
+  "alertmanager_alerts": [
+    {
+      "annotations": {
+        "description": "Drift episode active; the agent has requested automatic retraining (quality-gated).",
+        "summary": "Data/performance drift detected"
+      },
+      "endsAt": "2026-12-05T07:19:49.169Z",
+      "fingerprint": "9833458f6228fa11",
+      "receivers": [
+        {
+          "name": "slack"
+        }
+      ],
+      "startsAt": "2026-12-05T07:15:49.169Z",
+      "status": {
+        "inhibitedBy": [],
+        "silencedBy": [],
+        "state": "active"
+      },
+      "updatedAt": "2026-12-05T07:15:49.174Z",
+      "generatorURL": "http://257497caafd9:9090/graph?g0.expr=nvda_drift_detected+%3D%3D+1&g0.tab=1",
+      "labels": {
+        "alertname": "NvdaDriftDetected",
+        "instance": "app:8000",
+        "job": "nvda-app",
+        "severity": "warning"
+      }
+    },
+    {
+      "annotations": {
+        "description": "1 bar(s) failed validation in the last 15 min; affected events abstain with INVALID_DATA.",
+        "summary": "Malformed market data received"
+      },
+      "endsAt": "2026-12-05T07:20:34.169Z",
+      "fingerprint": "ef34b32700a70f1e",
+      "receivers": [
+        {
+          "name": "slack"
+        }
+      ],
+      "startsAt": "2026-12-05T07:15:19.169Z",
+      "status": {
+        "inhibitedBy": [],
+        "silencedBy": [],
+        "state": "active"
+      },
+      "updatedAt": "2026-12-05T07:16:34.172Z",
+      "generatorURL": "http://257497caafd9:9090/graph?g0.expr=increase%28nvda_data_validation_failures_total%5B15m%5D%29+%3E+0&g0.tab=1",
+      "labels": {
+        "alertname": "NvdaDataValidationFailures",
+        "instance": "app:8000",
+        "job": "nvda-app",
+        "severity": "warning"
+      }
+    }
+  ],
+  "alertmanager_slack_counters": [
+    "alertmanager_notification_requests_failed_total{integration=\"slack\"} 0",
+    "alertmanager_notification_requests_total{integration=\"slack\"} 2",
+    "alertmanager_notifications_failed_total{integration=\"slack\",reason=\"clientError\"} 0",
+    "alertmanager_notifications_failed_total{integration=\"slack\",reason=\"contextCanceled\"} 0",
+    "alertmanager_notifications_failed_total{integration=\"slack\",reason=\"contextDeadlineExceeded\"} 0",
+    "alertmanager_notifications_failed_total{integration=\"slack\",reason=\"other\"} 0",
+    "alertmanager_notifications_failed_total{integration=\"slack\",reason=\"serverError\"} 0",
+    "alertmanager_notifications_total{integration=\"slack\"} 2"
+  ]
+}

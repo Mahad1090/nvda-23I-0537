@@ -1,0 +1,11 @@
+{
+  "events": 6,
+  "accepted": 6,
+  "predicted": 5,
+  "matured": 5,
+  "coverage": 0.8333333333333334,
+  "accuracy": 0.6,
+  "brier": 0.251641621425,
+  "baseline_brier": 0.2538888888888889,
+  "balanced_accuracy": 0.5
+}
