@@ -1,0 +1,11 @@
+# probes and readiness 2026-12-05T09:05:46Z
+NAME                          READY   STATUS    RESTARTS   AGE     IP            NODE                 NOMINATED NODE   READINESS GATES
+nvda-agent-57c7cc4f7c-ltwc8   1/1     Running   0          26s     10.244.0.11   nvda-control-plane   <none>           <none>
+nvda-api-7cbd964b64-t6s54     1/1     Running   0          7m33s   10.244.0.9    nvda-control-plane   <none>           <none>
+Replicas:           1 desired | 1 updated | 1 total | 1 available | 0 unavailable
+    Liveness:   http-get http://:8000/health delay=0s timeout=1s period=15s successThreshold=1 failureThreshold=3
+    Readiness:  http-get http://:8000/ready delay=0s timeout=1s period=10s successThreshold=1 failureThreshold=3
+    Startup:    http-get http://:8000/health delay=0s timeout=1s period=5s successThreshold=1 failureThreshold=36
+  Available      True    MinimumReplicasAvailable
+{"ready":true,"model_version":"nvda-v3"}
+pod "curl" deleted from nvda namespace

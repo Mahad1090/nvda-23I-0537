@@ -56,6 +56,11 @@ docker compose exec app make train  # deployment: dev CSV offline, currently vis
 ```
 Each run validates the data, selects (C, w) by 5-fold walk-forward CV and evaluates on the most recent 20% (never used for selection). It then gates the candidate, registers an immutable version (SHA-256) and logs to MLflow (params, metrics, data version, artifacts, registered model `nvda-direction` with alias `serving`). Finally it promotes or rejects. The serving model is described in `evidence/model_manifest.json`.
 
+Manual rollback to the previous verified promoted model (recorded in the registry history; a running replay agent reloads it on its next poll):
+```bash
+docker compose exec app python -c "from src import registry; print(registry.rollback('manual rollback'))"
+```
+
 ## Architecture
 ```
 instructor API ──GET /v1/session, /v1/bars──► agent (src/agent.py) ──POST /v1/predictions, /v1/agent-events──► instructor API

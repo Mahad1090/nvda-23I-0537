@@ -1,0 +1,97 @@
+# Kubernetes bonus (kind or Minikube). See k8s/README.md.
+# nvda-agent: the replay agent, exactly 1 replica (one decision per event, single owner of evidence/models).
+# nvda-api:   offline read-only API replicas, horizontally scaled by an HPA (safe: offline mode never submits).
+apiVersion: v1
+kind: Namespace
+metadata: {name: nvda}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: nvda-evidence, namespace: nvda}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: nvda-models, namespace: nvda}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: nvda-agent, namespace: nvda, labels: {app: nvda-agent}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # never two agents at once, even during a rollout
+  selector: {matchLabels: {app: nvda-agent}}
+  template:
+    metadata: {labels: {app: nvda-agent}}
+    spec:
+      securityContext: {fsGroup: 10001}
+      initContainers:   # fresh PVs are root-owned; the app (uid 10001) must own them to seed/write models and evidence
+        - name: volume-owner
+          image: busybox:1.37
+          command: ["sh", "-c", "chown 10001:10001 /evidence /models"]
+          volumeMounts:
+            - {name: evidence, mountPath: /evidence}
+            - {name: models, mountPath: /models}
+      containers:
+        - name: app
+          image: ghcr.io/mahad1090/nvda-23i-0537:sha-c722afc
+          ports: [{containerPort: 8000}]
+          envFrom:
+            - configMapRef: {name: nvda-config}
+            - secretRef: {name: nvda-credentials, optional: true}   # MARKET_API_TOKEN etc., never in Git
+          volumeMounts:
+            - {name: evidence, mountPath: /evidence}
+            - {name: models, mountPath: /models}
+            - {name: data, mountPath: /data, readOnly: true}
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "1", memory: 1536Mi}}
+          startupProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 5, failureThreshold: 36}
+          livenessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 15, failureThreshold: 3}
+          readinessProbe: {httpGet: {path: /ready, port: 8000}, periodSeconds: 10, failureThreshold: 3}
+      volumes:
+        - {name: evidence, persistentVolumeClaim: {claimName: nvda-evidence}}
+        - {name: models, persistentVolumeClaim: {claimName: nvda-models}}
+        - {name: data, configMap: {name: nvda-data}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: nvda-api, namespace: nvda, labels: {app: nvda-api}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: nvda-api}}
+  template:
+    metadata: {labels: {app: nvda-api}}
+    spec:
+      containers:
+        - name: app
+          image: ghcr.io/mahad1090/nvda-23i-0537:sha-c722afc
+          ports: [{containerPort: 8000}]
+          env:
+            - {name: ROLL_NO, valueFrom: {configMapKeyRef: {name: nvda-config, key: ROLL_NO}}}
+            - {name: DATA_MODE, value: offline}
+          volumeMounts: [{name: data, mountPath: /data, readOnly: true}]
+          resources: {requests: {cpu: 100m, memory: 384Mi}, limits: {cpu: 500m, memory: 1Gi}}
+          startupProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 5, failureThreshold: 36}
+          livenessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 15, failureThreshold: 3}
+          readinessProbe: {httpGet: {path: /ready, port: 8000}, periodSeconds: 10, failureThreshold: 3}
+      volumes: [{name: data, configMap: {name: nvda-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: nvda-agent, namespace: nvda}
+spec: {selector: {app: nvda-agent}, ports: [{port: 8000, targetPort: 8000}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: nvda-api, namespace: nvda}
+spec: {selector: {app: nvda-api}, ports: [{port: 8000, targetPort: 8000}]}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: nvda-api, namespace: nvda}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: nvda-api}
+  minReplicas: 1
+  maxReplicas: 3
+  metrics: [{type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 50}}}]
+  behavior: {scaleDown: {stabilizationWindowSeconds: 60}}
