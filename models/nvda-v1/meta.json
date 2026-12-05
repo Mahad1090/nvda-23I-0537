@@ -1,0 +1,66 @@
+{
+  "version": "nvda-v1",
+  "role": "candidate",
+  "created_at": "2026-12-05T05:59:11Z",
+  "trained_through": "2016-05-09",
+  "data_version": "data-v1",
+  "data_sha256": "caf7b14a6b452542791968866b3df28db4b16e582e29d2b844c8854b5a45afd8",
+  "data_md5": "41d3fbba2def36ad6d636518432a9d82",
+  "trigger": "manual",
+  "trigger_evidence_id": null,
+  "features": [
+    "r1",
+    "r2",
+    "r5",
+    "r20",
+    "vol10",
+    "vol20",
+    "range",
+    "body",
+    "vz",
+    "ma20",
+    "up60"
+  ],
+  "C": 0.001,
+  "w": 1.0,
+  "metrics": {
+    "brier": 0.24690083608747115,
+    "log_loss": 0.6869591560436448,
+    "accuracy": 0.5502645502645502,
+    "up_rate": 0.6031746031746031,
+    "n": 189.0,
+    "balanced_accuracy": 0.48578947368421055,
+    "roc_auc": 0.5283040935672515,
+    "baseline_brier": 0.2447633744855967,
+    "constant_rate_brier": 0.24641436934103006
+  },
+  "comparison": {},
+  "gate": {
+    "passed": false,
+    "checks": [
+      {
+        "name": "holdout_size",
+        "value": 189,
+        "threshold": 60,
+        "passed": true
+      },
+      {
+        "name": "probabilities_valid",
+        "value": true,
+        "threshold": true,
+        "passed": true
+      },
+      {
+        "name": "not_worse_than_baseline",
+        "value": 0.24690083608747115,
+        "threshold": 0.2447633744855967,
+        "passed": false
+      }
+    ]
+  },
+  "mlflow_run_id": "5e215cfedb44400aa22319fb163f90d3",
+  "git_sha": "a8a6b6b13060f91507724e8a43d1b2a15d57017e",
+  "path": "nvda-v1/model.joblib",
+  "sha256": "10113c73c7d3836c8ac9360b7a0cdb8a57ca5933565382924df996667a1a8a24",
+  "status": "candidate"
+}
