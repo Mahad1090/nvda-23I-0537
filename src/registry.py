@@ -123,6 +123,20 @@ def rollback(reason, d=None):
     return None
 
 
+def load_eligible(as_of, d=None):
+    """Newest verified promoted model whose training cutoff is <= as_of, so no later data is ever used.
+    The serving pointer is not changed."""
+    d = Path(d or model_dir())
+    reg = load(d)
+    if reg["serving"] is None:
+        return None
+    for v in [reg["serving"]] + _promoted_before(reg, reg["serving"]):
+        meta = reg["versions"][v]
+        if meta["trained_through"] <= as_of and _verified(d, meta):
+            return joblib.load(Path(d) / meta["path"]), meta
+    return None
+
+
 def load_serving(d=None):
     """Return (model, meta) for the serving version, falling back to an earlier verified version
     if the artifact is missing or its SHA-256 does not match. None if no usable model."""

@@ -145,3 +145,14 @@ def test_rollback_to_previous_version(env, monkeypatch):
     two_promoted(env, monkeypatch)
     assert registry.rollback("manual test", env["d"]) == "nvda-v1"
     assert registry.load_serving(env["d"])[1]["version"] == "nvda-v1"
+
+
+def test_load_eligible_never_uses_a_model_trained_past_as_of(env, monkeypatch):
+    two_promoted(env, monkeypatch)
+    reg = registry.load(env["d"])
+    v1, v2 = reg["versions"]["nvda-v1"]["trained_through"], reg["versions"]["nvda-v2"]["trained_through"]
+    assert v1 < v2
+    assert registry.load_eligible(v2, env["d"])[1]["version"] == "nvda-v2"
+    assert registry.load_eligible(v1, env["d"])[1]["version"] == "nvda-v1"  # serving v2 is too new
+    assert registry.load_eligible("1999-01-01", env["d"]) is None
+    assert registry.load(env["d"])["serving"] == "nvda-v2"  # pointer untouched

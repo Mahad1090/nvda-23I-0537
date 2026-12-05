@@ -142,9 +142,12 @@ class Agent:
             feats = build_features(hist)
             row = feats[hist["date"] == as_of]
             base = float(baseline_prob(hist)[hist["date"] == as_of].iloc[0])
+            if model is not None and meta["trained_through"] > as_of:
+                # serving model saw data after as_of: use the newest earlier model that did not
+                model, meta = registry.load_eligible(as_of, self.model_dir) or (None, None)
             if row.empty or row[FEATURES].isna().any(axis=None):
                 reason = "INSUFFICIENT_DATA"
-            elif model is None or meta["trained_through"] > as_of:
+            elif model is None:
                 reason = "MODEL_UNAVAILABLE"
             else:
                 p = float(model.predict_proba(row[FEATURES])[0, 1])
