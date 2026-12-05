@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import sys
+from collections import Counter
 from datetime import date
 
 import pandas as pd
@@ -59,9 +60,10 @@ def validate_bars(bars):
             issues.append({"date": b.get("date") if isinstance(b, dict) else None, "reason": reason})
         else:
             good.append(b)
-    counts = pd.Series([b["date"] for b in good]).value_counts()
-    dups = set(counts[counts > 1].index)
-    # duplicate dates: reject every copy, we cannot tell which one is real
+    # duplicate dates: reject every copy, even if only one copy is otherwise malformed;
+    # we cannot tell which one is real
+    counts = Counter(b["date"] for b in bars if isinstance(b, dict) and isinstance(b.get("date"), str))
+    dups = {d for d, n in counts.items() if n > 1}
     issues += [{"date": d, "reason": "duplicate date"} for d in sorted(dups)]
     good = [b for b in good if b["date"] not in dups]
     df = pd.DataFrame(good, columns=REQUIRED).sort_values("date").reset_index(drop=True)

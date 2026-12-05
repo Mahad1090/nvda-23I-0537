@@ -44,6 +44,12 @@ def test_duplicate_date_rejects_all_copies():
     assert issues == [{"date": "2025-03-07", "reason": "duplicate date"}]
 
 
+def test_duplicate_date_with_one_malformed_copy_rejects_both():
+    df, issues = validate_bars(CLEAN + [dict(CLEAN[1], close=None)])
+    assert list(df["date"]) == ["2025-03-06", "2025-03-10"]
+    assert {"date": "2025-03-07", "reason": "duplicate date"} in issues
+
+
 def test_output_sorted_and_extra_keys_ignored():
     df, issues = validate_bars([dict(b, extra=1) for b in reversed(CLEAN)])
     assert not issues and list(df["date"]) == sorted(df["date"]) and list(df.columns)[-1] == "volume"
