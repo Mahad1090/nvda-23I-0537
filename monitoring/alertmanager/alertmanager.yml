@@ -1,0 +1,18 @@
+route:
+  receiver: slack
+  group_by: [alertname]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: slack
+    slack_configs:
+      - api_url_file: /run/secrets/slack_webhook   # compose secret from SLACK_WEBHOOK_URL
+        send_resolved: true
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
+        text: >-
+          {{ range .Alerts }}*{{ .Annotations.summary }}*
+          {{ .Annotations.description }}
+          started {{ .StartsAt.Format "2006-01-02 15:04:05 UTC" }}
+          {{ end }}

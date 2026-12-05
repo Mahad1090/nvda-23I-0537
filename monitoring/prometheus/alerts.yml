@@ -1,0 +1,28 @@
+groups:
+  - name: nvda
+    rules:
+      - alert: NvdaDataValidationFailures
+        expr: increase(nvda_data_validation_failures_total[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Malformed market data received"
+          description: "{{ $value | printf \"%.0f\" }} bar(s) failed validation in the last 15 min; affected events abstain with INVALID_DATA."
+      - alert: NvdaDriftDetected
+        expr: nvda_drift_detected == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "Data/performance drift detected"
+          description: "Drift episode active; the agent has requested automatic retraining (quality-gated)."
+      - alert: NvdaSubmissionFailures
+        expr: increase(nvda_submission_failures_total[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Prediction submission failed"
+          description: "{{ $value | printf \"%.0f\" }} submission(s) failed in the last 15 min; check app logs and predictions.jsonl."
+      - alert: NvdaAppDown
+        expr: up{job="nvda-app"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "NVDA app is not reachable"
+          description: "Prometheus cannot scrape the app for over 1 minute."

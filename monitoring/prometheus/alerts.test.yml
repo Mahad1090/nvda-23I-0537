@@ -1,0 +1,38 @@
+# promtool test rules monitoring/prometheus/alerts.test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 1m
+    input_series:
+      - series: nvda_data_validation_failures_total{job="nvda-app"}
+        values: "0 0 1 1 1"
+      - series: nvda_drift_detected{job="nvda-app"}
+        values: "0 0 0 1 1"
+      - series: nvda_submission_failures_total{job="nvda-app"}
+        values: "0 0 0 0 0"
+      - series: up{job="nvda-app"}
+        values: "1 0 0 0 0"
+    alert_rule_test:
+      - {eval_time: 1m, alertname: NvdaDataValidationFailures, exp_alerts: []}
+      - eval_time: 3m
+        alertname: NvdaDataValidationFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, job: nvda-app}
+            exp_annotations:
+              summary: Malformed market data received
+              description: "1 bar(s) failed validation in the last 15 min; affected events abstain with INVALID_DATA."
+      - eval_time: 4m
+        alertname: NvdaDriftDetected
+        exp_alerts:
+          - exp_labels: {severity: warning, job: nvda-app}
+            exp_annotations:
+              summary: Data/performance drift detected
+              description: Drift episode active; the agent has requested automatic retraining (quality-gated).
+      - {eval_time: 4m, alertname: NvdaSubmissionFailures, exp_alerts: []}
+      - eval_time: 3m
+        alertname: NvdaAppDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: nvda-app}
+            exp_annotations:
+              summary: NVDA app is not reachable
+              description: Prometheus cannot scrape the app for over 1 minute.
