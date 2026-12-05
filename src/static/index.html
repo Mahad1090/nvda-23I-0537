@@ -30,6 +30,7 @@
     <input id="url" type="url" required placeholder="http://192.168.1.10:8080">
     <div id="err"></div>
     <button type="submit">Connect</button>
+    <button type="button" style="background:#6b7280" onclick="document.getElementById('overlay').classList.add('hidden')">Cancel</button>
   </form>
 </div>
 <main>
@@ -55,7 +56,6 @@ async function refresh() {
     const s = await (await fetch("/agent/status")).json();
     $("roll").textContent = s.roll_no ? `· ${s.roll_no}` : "";
     $("status").innerHTML = rows(s, ["mode", "state", "phase", "last_event_id", "model_version", "drift_detected", "retraining", "last_receipt_id", "error"]);
-    if (s.mode === "replay") $("overlay").classList.add("hidden");
     const r = await fetch("/prediction/latest");
     if (r.ok) {
       const p = await r.json();
