@@ -39,6 +39,7 @@ def write_json_atomic(path, obj):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2)
         f.write("\n")
+    os.chmod(tmp, 0o644)  # mkstemp creates 0600; artifacts must be readable by other users (container, evaluator)
     os.replace(tmp, path)
 
 

@@ -211,3 +211,8 @@ def test_make_train_in_replay_uses_visible_history(tmp_path, monkeypatch):
     assert tr.replay_history() is None
     monkeypatch.delenv("ROLL_NO")
     assert tr.replay_history() is None  # host-side make train without config: CSV training
+
+
+def test_registry_files_are_world_readable(tmp_path):
+    registry.write_json_atomic(tmp_path / "r.json", {"a": 1})
+    assert (tmp_path / "r.json").stat().st_mode & 0o777 == 0o644
