@@ -1,0 +1,115 @@
+# docker compose up --build -d   (configuration comes from .env; see .env.example)
+name: nvda-23i-0537
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+x-app-image: &app-image
+  image: nvda-23i-0537:local
+  build:
+    context: .
+    args:
+      GIT_SHA: ${GIT_SHA:-unknown}
+
+services:
+  app:
+    <<: *app-image
+    restart: unless-stopped
+    environment:
+      ROLL_NO: ${ROLL_NO:-}
+      DATA_MODE: ${DATA_MODE:-}
+      MARKET_API_URL: ${MARKET_API_URL:-}
+      MARKET_API_TOKEN: ${MARKET_API_TOKEN:-}
+      SESSION_ID: ${SESSION_ID:-}
+      POLL_SECONDS: ${POLL_SECONDS:-5}
+      BARS_LIMIT: ${BARS_LIMIT:-750}
+      DATASET_PATH: ${DATASET_PATH:-/data/nvda.csv}
+      EVIDENCE_PATH: ${EVIDENCE_PATH:-/evidence}
+      MODEL_DIR: ${MODEL_DIR:-/models}
+      MLFLOW_TRACKING_URI: file:///mlruns
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - evidence:${EVIDENCE_PATH:-/evidence}
+      - models:${MODEL_DIR:-/models}
+      - mlruns:/mlruns
+      - ./data:/data:ro
+    ports: ["8000:8000"]
+    logging: *logging
+
+  mlflow:
+    <<: *app-image
+    restart: unless-stopped
+    command: ["mlflow", "server", "--backend-store-uri", "file:///mlruns", "--host", "0.0.0.0",
+              "--port", "5000", "--workers", "1"]
+    volumes: ["mlruns:/mlruns"]
+    ports: ["127.0.0.1:5000:5000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4)"]
+      interval: 30s
+      start_period: 60s
+    logging: *logging
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=30d"]
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    depends_on: [app, alertmanager]
+    logging: *logging
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    secrets: [slack_webhook]   # webhook only as a file inside this container, never in config or env
+    volumes:
+      - ./monitoring/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    ports: ["127.0.0.1:9093:9093"]
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]
+    logging: *logging
+
+  # Local stand-in for the instructor API; only with `--profile demo` (see `make demo`).
+  mock:
+    <<: *app-image
+    profiles: [demo]
+    command: ["python", "-m", "src.mock_server", "--csv", "/data/nvda.csv", "--roll", "${ROLL_NO:-}",
+              "--token", "demo-token", "--session", "demo-01", "--events", "6", "--window", "20",
+              "--gap", "5", "--warmup-delay", "30", "--shift-from", "2", "--shift-mult", "4",
+              "--malformed", "4", "--port", "9000"]
+    volumes: ["./data:/data:ro"]
+    logging: *logging
+
+secrets:
+  slack_webhook:
+    environment: SLACK_WEBHOOK_URL
+
+volumes:
+  evidence:
+  models:
+  mlruns:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

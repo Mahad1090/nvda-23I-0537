@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+.env
+.env.*
+!.env.example
+.dvc
+dvc-storage
+data
+mlruns
+all_stocks_5yr.csv
+**/__pycache__
+.pytest_cache
+.coverage
+**/.train.lock
+scratchpad
