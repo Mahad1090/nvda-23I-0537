@@ -156,3 +156,27 @@ def test_load_eligible_never_uses_a_model_trained_past_as_of(env, monkeypatch):
     assert registry.load_eligible(v1, env["d"])[1]["version"] == "nvda-v1"  # serving v2 is too new
     assert registry.load_eligible("1999-01-01", env["d"]) is None
     assert registry.load(env["d"])["serving"] == "nvda-v2"  # pointer untouched
+
+
+def test_training_respects_chronology(env, monkeypatch):
+    data = bars(700)
+    seen = {}
+    real_select = tr.select_params
+
+    def spy(X, y):
+        seen["max_index"] = X.index.max()
+        return real_select(X, y)
+    monkeypatch.setattr(tr, "select_params", spy)
+    real_gate = tr.quality_gate
+    monkeypatch.setattr(tr, "quality_gate", lambda *a, **k: {**real_gate(*a, **k), "passed": False})
+    monkeypatch.setattr(tr, "W_GRID", (1.0,))  # smaller search, faster test
+    r = tr.train(data, **env)
+    # 60-day feature warm-up and the final row (next close unknown) never become training rows
+    assert r["labeled_rows"] == 700 - 60 - 1
+    n_hold = max(tr.MIN_HOLDOUT, int(r["labeled_rows"] * tr.HOLDOUT_FRAC))
+    first_holdout = 700 - 1 - n_hold
+    assert r["metrics"]["n"] == n_hold
+    assert seen["max_index"] == first_holdout - 1  # model selection never saw a holdout row
+    # the rejected candidate was fitted on rows < first_holdout: the last label it used is that day's close
+    assert r["trained_through"] == data[first_holdout]["date"]
+    assert r["status"] == "rejected" and "fallback" in r  # nothing serving -> baseline fallback attempted
