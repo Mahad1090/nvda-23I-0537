@@ -1,0 +1,13 @@
+{
+  "dataset": "data/nvda.csv",
+  "versions": [
+    {
+      "tag": "data-v1",
+      "rows": 1007,
+      "first_date": "2013-02-08",
+      "last_date": "2017-02-07",
+      "dvc_md5": "41d3fbba2def36ad6d636518432a9d82",
+      "canonical_sha256": "caf7b14a6b452542791968866b3df28db4b16e582e29d2b844c8854b5a45afd8"
+    }
+  ]
+}
