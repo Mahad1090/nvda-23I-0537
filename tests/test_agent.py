@@ -43,11 +43,11 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("MLFLOW_TRACKING_URI", (tmp_path / "mlruns").as_uri())
     servers = []
 
-    def make(bars=None, warmup=790, token=TOKEN, bars_limit=750, model_dir=None, **mock_kw):
+    def make(bars=None, warmup=790, token=TOKEN, bars_limit=750, model_dir=None, window_s=60, **mock_kw):
         bars = bars or native_bars()
         session = mock_kw.pop("session", "mock-01")
         m = MockMarket(bars, warmup=warmup, token=TOKEN, roll_no="23I-0537", session_id=session,
-                       window_s=60, **mock_kw)
+                       window_s=window_s, **mock_kw)
         server, url = serve(m)
         servers.append(server)
         cfg = load_config({"ROLL_NO": "23I-0537", "DATA_MODE": "replay", "MARKET_API_URL": url,
@@ -308,3 +308,80 @@ def test_closed_phase_identical_retry_recovers_receipt(world):
     assert json.loads(sub_path.read_text())["receipt"] == original
     b.tick()
     assert [x["http_status"] for x in jsonl(ev / "predictions.jsonl")] == [201, 200]  # retried once only
+
+
+def test_retrain_crash_keeps_incumbent_and_gives_up_after_limit(world, monkeypatch):
+    from src import drift, train
+    real = drift.check
+    monkeypatch.setattr(drift, "check", lambda df, o: {**real(df, o), "detected": True})
+    monkeypatch.setattr(train, "train", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full")))
+    m, a, _, ev = world()
+    a.tick()
+    serving = a.model_version
+    before = metrics.RETRAINS.labels("failed")._value.get()
+    for _ in range(4):
+        m.open_next()
+        a.tick()
+    assert metrics.RETRAINS.labels("failed")._value.get() == before + 3  # MAX_RETRAIN_FAILURES
+    assert a.st["pending_retrain"] is None and a.model_version == serving
+    assert len(m.predictions) == 4  # predictions continued throughout
+
+
+def test_retrain_rejection_recorded_and_incumbent_kept(world, monkeypatch):
+    from src import drift, train
+    real_check, real_gate = drift.check, train.quality_gate
+    monkeypatch.setattr(drift, "check", lambda df, o: {**real_check(df, o), "detected": True})
+    monkeypatch.setattr(train, "quality_gate", lambda *a, **k: {**real_gate(*a, **k), "passed": False})
+    m, a, _, ev = world()
+    a.tick()
+    serving = a.model_version
+    m.open_next()
+    a.tick()
+    names = [x[1] for x in actions(ev)]
+    assert "REJECT" in names and "PROMOTE" not in names and a.model_version == serving
+    reject = next(e for e, _ in m.evidence.values() if e["action"] == "REJECT")
+    assert reject["details"]["serving_version"] == serving and "failed_checks" in reject["details"]
+
+
+def test_transient_failures_stop_before_deadline_and_stay_pending(world):
+    m, a, _, ev = world(window_s=1)  # deadline 1 s away: retrying would cross the 2 s safety margin
+    a.tick()
+    m.faults = [503]
+    m.open_next()
+    a.tick()
+    sub = json.loads((ev / "submissions" / "mock-01" / "evt-0001.json").read_text())
+    assert sub["attempts"] == 1 and sub["receipt"] is None and sub["final_error"] is None
+    assert ("evt-0001", "ERROR", "SUBMIT_DEADLINE") in actions(ev)
+
+
+def test_session_mismatch_never_submits(world):
+    m, a, _, ev = world()
+    m.session_id = "someone-elses-session"
+    m.open_next()
+    a.tick()
+    a.tick()
+    assert a.status["state"] == "SESSION_MISMATCH" and not m.predictions
+    assert [x for x in actions(ev) if x[2] == "SESSION_MISMATCH"] == [(None, "ERROR", "SESSION_MISMATCH")]
+
+
+def test_unattended_run_loop(world):
+    m, a, _, ev = world()
+    a.sync = False  # real mode: background evidence thread, no manual flushes
+    t = threading.Thread(target=a.run, daemon=True)
+    t.start()
+    try:
+        for _ in range(2):
+            m.open_next()
+            deadline = time.time() + 15
+            while m.event_id not in m.predictions and time.time() < deadline:
+                time.sleep(0.1)
+            m.close()
+        m.finish()
+        t.join(timeout=15)
+        assert not t.is_alive(), "prediction polling must stop after FINISHED"
+        deadline = time.time() + 15
+        while a.ev.pending_outbox() and time.time() < deadline:  # evidence keeps flowing after FINISHED
+            time.sleep(0.2)
+        assert set(m.predictions) == {"evt-0001", "evt-0002"} and not a.ev.pending_outbox()
+    finally:
+        a.stop.set()

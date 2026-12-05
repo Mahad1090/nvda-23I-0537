@@ -99,3 +99,13 @@ def test_duplicate_earlier_date_still_predicts_with_unique_history(agent):
 def test_insufficient_history_abstains(agent):
     p, _, _ = decide(agent, 0.6, native_bars(40))
     assert p["reason_code"] == "INSUFFICIENT_DATA"
+
+
+def test_serving_model_trained_past_as_of_is_not_used(agent):
+    # serving claims data through 2099: must fall back to the newest shipped model trained before as_of
+    agent.serving = (Stub(0.9), {**META, "trained_through": "2099-01-01"})
+    bars = native_bars(120)
+    s = {"session_id": "s1", "event_id": "evt-0001", "as_of": bars[-1]["date"], "next_session": "2099-01-01"}
+    p, _ = agent.decide(s, bars, {})
+    assert p["status"] == "PREDICTED" and p["model_version"] != "stub-v1"
+    assert p["trained_through"] <= p["as_of"]
