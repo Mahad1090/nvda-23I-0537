@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NVDA market intelligence</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f4f5f7; color: #1d2330; }
+  main { max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+  .card { background: #fff; border-radius: 10px; padding: 1.2rem 1.4rem; margin-bottom: 1rem; box-shadow: 0 1px 3px #0002; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin-top: 0; }
+  .big { font-size: 2.2rem; font-weight: 700; } .UP { color: #138a36; } .DOWN { color: #c0392b; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: 0; }
+  dt { color: #5b6475; } dd { margin: 0; word-break: break-all; }
+  button { background: #1d4ed8; color: #fff; border: 0; border-radius: 6px; padding: .6rem 1.1rem; font-size: 1rem; cursor: pointer; }
+  input { width: 100%; box-sizing: border-box; padding: .55rem; margin: .25rem 0 .8rem; border: 1px solid #c8cdd6; border-radius: 6px; font-size: 1rem; }
+  label { font-weight: 600; font-size: .9rem; } .muted { color: #5b6475; font-size: .85rem; }
+  #overlay { position: fixed; inset: 0; background: #0008; display: flex; align-items: center; justify-content: center; }
+  #overlay.hidden { display: none; }
+  .modal { background: #fff; border-radius: 10px; padding: 1.4rem; width: min(440px, 92vw); }
+  #err { color: #c0392b; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<div id="overlay">
+  <form class="modal" id="form">
+    <h2>Connect to the market API</h2>
+    <p class="muted">Enter the URL of the instructor's machine. The agent polls it, predicts every event and submits automatically.</p>
+    <label for="url">Instructor API URL *</label>
+    <input id="url" type="url" required placeholder="http://192.168.1.10:8080">
+    <label for="token">Bearer token (if given)</label>
+    <input id="token" type="password" autocomplete="off">
+    <label for="session">Session ID (optional, read from the server if empty)</label>
+    <input id="session" autocomplete="off">
+    <label for="key">Access key (if this deployment requires one)</label>
+    <input id="key" type="password" autocomplete="off">
+    <div id="err"></div>
+    <button type="submit">Connect</button>
+  </form>
+</div>
+<main>
+  <h1>NVDA market intelligence <span class="muted" id="roll"></span></h1>
+  <div class="card">
+    <h2>Latest prediction</h2>
+    <div class="big" id="dir">no prediction yet</div>
+    <dl id="pred"></dl>
+  </div>
+  <div class="card">
+    <h2>Agent</h2>
+    <dl id="status"></dl>
+    <p><button onclick="document.getElementById('overlay').classList.remove('hidden')">Change URL</button></p>
+  </div>
+  <p class="muted">API: <a href="/docs">/docs</a> · <a href="/prediction/latest">/prediction/latest</a> · <a href="/agent/status">/agent/status</a> · <a href="/metrics">/metrics</a></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? "—").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const rows = (o, keys) => keys.map(k => `<dt>${k}</dt><dd>${esc(o[k])}</dd>`).join("");
+async function refresh() {
+  try {
+    const s = await (await fetch("/agent/status")).json();
+    $("roll").textContent = s.roll_no ? `· ${s.roll_no}` : "";
+    $("status").innerHTML = rows(s, ["mode", "state", "phase", "last_event_id", "model_version", "drift_detected", "retraining", "last_receipt_id", "error"]);
+    if (s.mode === "replay") $("overlay").classList.add("hidden");
+    const r = await fetch("/prediction/latest");
+    if (r.ok) {
+      const p = await r.json();
+      $("dir").textContent = p.status === "PREDICTED" ? `${p.direction} · p(up) = ${p.probability_up}` : `ABSTAINED · ${p.reason_code}`;
+      $("dir").className = "big " + (p.direction || "");
+      $("pred").innerHTML = rows(p, ["event_id", "as_of", "target_date", "status", "model_version", "trained_through", "drift_detected", "reason_code"]);
+    }
+  } catch (e) { /* keep polling */ }
+}
+$("form").onsubmit = async e => {
+  e.preventDefault(); $("err").textContent = "connecting…";
+  const body = {url: $("url").value, token: $("token").value, session_id: $("session").value, key: $("key").value};
+  const r = await fetch("/connect", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const j = await r.json();
+  if (r.ok) { $("err").textContent = ""; $("overlay").classList.add("hidden"); refresh(); }
+  else $("err").textContent = j.error || `HTTP ${r.status}`;
+};
+refresh(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

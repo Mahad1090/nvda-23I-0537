@@ -58,3 +58,20 @@ def test_replay_without_credentials_is_rejected_clearly(env):
         assert c.get("/prediction/latest").status_code == 404
         text = c.get("/metrics").text
         assert all(m in text for m in REQUIRED_METRICS)  # monitoring works before any event
+
+
+def test_home_page_and_connect_with_only_a_url(env, tmp_path):
+    from src.mock_server import MockMarket
+    from tests.test_agent import TOKEN, native_bars, serve
+    server, url = serve(MockMarket(native_bars(), 790, TOKEN, "23I-0537", "sess-x"))
+    try:
+        with TestClient(create_app()) as c:
+            assert "Instructor API URL" in c.get("/").text
+            assert c.post("/connect", json={"url": "not a url"}).status_code == 400
+            r = c.post("/connect", json={"url": url + "/v1", "token": TOKEN})
+            assert r.status_code == 200 and r.json()["session_id"] == "sess-x"  # session discovered from the server
+            s = wait_for(c, "/agent/status", 200).json()
+            assert s["mode"] == "replay"
+            assert TOKEN not in r.text
+    finally:
+        server.should_exit = True
