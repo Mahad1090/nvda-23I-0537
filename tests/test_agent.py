@@ -261,3 +261,50 @@ def test_offline_makes_no_http_calls(tmp_path, monkeypatch):
     assert a.client is None and a.status["state"] == "OFFLINE_READY"
     assert a.latest["status"] == "PREDICTED" and a.latest["event_id"] is None
     assert not (tmp_path / "ev" / "state" / "offline.json").exists()
+
+
+def test_evidence_transient_failure_is_retried_until_delivered(world):
+    m, a, _, ev = world()
+    a.tick()
+    m.evidence_faults = [503]
+    m.open_next()
+    a.tick()  # sync mode flushes once after the event: first envelope hits the 503 and stays pending
+    assert a.ev.pending_outbox(), "failed envelope must stay pending"
+    a.flush_evidence()
+    assert not a.ev.pending_outbox()
+    receipts = jsonl(ev / "agent_receipts.jsonl")
+    assert [r["http_status"] for r in receipts].count(503) == 1
+    assert len({r["payload"]["evidence_id"] for r in receipts}) == len(m.evidence)  # every envelope delivered
+    assert all(set(r) == {"timestamp_utc", "payload", "http_status", "receipt", "error"} for r in receipts)
+
+
+def test_evidence_contract_error_is_not_retried(world):
+    m, a, _, ev = world()
+    a.tick()
+    m.evidence_faults = [422]
+    m.open_next()
+    a.tick()
+    a.flush_evidence()
+    a.flush_evidence()
+    receipts = jsonl(ev / "agent_receipts.jsonl")
+    rejected = [r["payload"]["evidence_id"] for r in receipts if r["http_status"] == 422]
+    assert len(rejected) == 1 and rejected[0] not in m.evidence
+    assert sum(r["payload"]["evidence_id"] == rejected[0] for r in receipts) == 1  # sent exactly once
+
+
+def test_closed_phase_identical_retry_recovers_receipt(world):
+    m, a, new_agent, ev = world()
+    a.tick()
+    m.open_next()
+    a.tick()
+    original = m.predictions["evt-0001"][1]
+    sub_path = ev / "submissions" / "mock-01" / "evt-0001.json"
+    sub = json.loads(sub_path.read_text())
+    sub["receipt"] = None  # accepted by the server, response lost
+    sub_path.write_text(json.dumps(sub))
+    m.close()
+    b = new_agent()
+    b.tick()  # CLOSED: no new decision, one identical retry
+    assert json.loads(sub_path.read_text())["receipt"] == original
+    b.tick()
+    assert [x["http_status"] for x in jsonl(ev / "predictions.jsonl")] == [201, 200]  # retried once only

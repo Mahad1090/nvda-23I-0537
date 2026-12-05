@@ -49,6 +49,7 @@ class MockMarket:
         self.phase, self.event_no, self.event_id, self.deadline, self.finished_at = "WAITING", 0, None, None, None
         self.predictions, self.evidence = {}, {}
         self.faults = []            # status codes forced on the next prediction POSTs, e.g. [503, 503]
+        self.evidence_faults = []   # same for agent-events POSTs
         self.overrides = {}         # date -> replacement bar dict (malformed) in visible snapshots
         self.mismatch_once = False  # next GET /v1/bars reports a different event_id
         self.lock = threading.RLock()
@@ -156,6 +157,9 @@ class MockMarket:
 
     def submit_evidence(self, p, size):
         with self.lock:
+            if self.evidence_faults:
+                code = self.evidence_faults.pop(0)
+                return code, {"error_code": "INJECTED", "message": f"injected {code}"}
             if size > 64 * 1024:
                 return 413, {"error_code": "TOO_LARGE", "message": "body over 64 KiB"}
             if not isinstance(p, dict) or set(p) != EVIDENCE_KEYS or p["schema_version"] != "1.0" \
