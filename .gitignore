@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# raw multi-ticker source; only data/nvda.csv is used (tracked via DVC)
+all_stocks_5yr.csv
+mlruns/
