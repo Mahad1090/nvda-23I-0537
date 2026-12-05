@@ -1,0 +1,114 @@
+import json
+
+import numpy as np
+import pytest
+
+from src import registry, train as tr
+from src.features import FEATURES, build_features
+from tests.test_features import synthetic
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", (tmp_path / "mlruns").as_uri())
+    return {"d": tmp_path / "models", "evidence": tmp_path / "evidence"}
+
+
+def bars(n, seed=0):
+    return synthetic(n, seed).to_dict("records")
+
+
+def baseline_beating(n):
+    """Synthetic series with a weak mean-reversion signal a linear model can learn."""
+    rng = np.random.default_rng(1)
+    r = np.zeros(n)
+    for t in range(1, n):
+        r[t] = -0.3 * r[t - 1] + rng.normal(0, 0.02)
+    close = 100 * np.exp(np.cumsum(r))
+    df = synthetic(n)
+    df["close"], df["open"] = close, close * np.exp(rng.normal(0, 0.003, n))
+    df["high"] = df[["open", "close"]].max(axis=1) * 1.01
+    df["low"] = df[["open", "close"]].min(axis=1) * 0.99
+    return df.to_dict("records")
+
+
+# ---- quality gate (pure) ----
+def test_gate_rejects_worse_than_baseline():
+    g = tr.quality_gate(100, [0.5] * 100, cand_brier=0.26, baseline_brier=0.25)
+    assert not g["passed"]
+
+
+def test_gate_rejects_small_holdout_and_invalid_probs():
+    assert not tr.quality_gate(59, [0.5] * 59, 0.2, 0.25)["passed"]
+    assert not tr.quality_gate(100, [0.5] * 99 + [float("nan")], 0.2, 0.25)["passed"]
+    assert not tr.quality_gate(100, [0.5] * 99 + [1.2], 0.2, 0.25)["passed"]
+
+
+def test_gate_incumbent_tolerance():
+    ok = tr.quality_gate(100, [0.5] * 100, 0.24, 0.25, cand_brier_cmp=0.2415, incumbent_brier=0.24)
+    bad = tr.quality_gate(100, [0.5] * 100, 0.24, 0.25, cand_brier_cmp=0.2425, incumbent_brier=0.24)
+    assert ok["passed"] and not bad["passed"]
+    assert len(tr.quality_gate(100, [0.5] * 100, 0.24, 0.25)["checks"]) == 3  # no incumbent check
+
+
+# ---- end-to-end lifecycle ----
+def test_blocked_when_insufficient_data(env):
+    r = tr.train(bars(200), **env)
+    assert r["status"] == "blocked" and r["reason"] == "INSUFFICIENT_DATA"
+    assert registry.load(env["d"])["serving"] is None
+
+
+def test_promote_then_reject_keeps_incumbent(env, monkeypatch):
+    data = baseline_beating(700)
+    r1 = tr.train(data, **env)
+    assert r1["status"] == "promoted" and r1["version"] == "nvda-v1"
+    assert r1["trained_through"] == data[-1]["date"]  # label of last fitted row uses the final close
+    model, meta = registry.load_serving(env["d"])
+    p = model.predict_proba(build_features(synthetic(150))[FEATURES].iloc[[-1]])[0, 1]
+    assert 0 <= p <= 1
+    manifest = json.loads((env["evidence"] / "model_manifest.json").read_text())
+    assert manifest["model_sha256"] == registry.sha256_file(env["d"] / "nvda-v1" / "model.joblib")
+    assert manifest["mlflow_run_id"] == r1["mlflow_run_id"]
+
+    real_gate = tr.quality_gate
+    monkeypatch.setattr(tr, "quality_gate", lambda *a, **k: {**real_gate(*a, **k), "passed": False})
+    r2 = tr.train(data, trigger="drift", trigger_evidence_id="e-1", **env)
+    assert r2["status"] == "rejected" and r2["serving"] == "nvda-v1"
+    assert registry.load_serving(env["d"])[1]["version"] == "nvda-v1"
+    assert json.loads((env["evidence"] / "model_manifest.json").read_text())["model_version"] == "nvda-v1"
+    runs = [json.loads(line) for line in (env["evidence"] / "mlflow_runs.jsonl").read_text().splitlines()]
+    assert [x["status"] for x in runs] == ["promoted", "rejected"]
+
+
+def test_candidate_worse_than_baseline_is_rejected(env):
+    r = tr.train(bars(700), **env)  # pure random walk: nothing to learn
+    if r["status"] == "rejected":
+        assert any(not c["passed"] for c in r["gate"]["checks"])
+        assert registry.load(env["d"])["serving"] is None
+    else:  # gate is honest either way: promotion only if it beat the baseline
+        assert r["metrics"]["brier"] <= r["metrics"]["baseline_brier"]
+
+
+def two_promoted(env, monkeypatch):
+    data = baseline_beating(700)
+    tr.train(data[:600], **env)
+    real_gate = tr.quality_gate  # force v2 through: these tests are about fallback, not the gate
+    monkeypatch.setattr(tr, "quality_gate", lambda *a, **k: {**real_gate(*a, **k), "passed": True})
+    tr.train(data, **env)
+
+
+def test_tampered_model_falls_back_and_rollback(env, monkeypatch):
+    two_promoted(env, monkeypatch)
+    reg = registry.load(env["d"])
+    assert reg["serving"] == "nvda-v2", reg["history"]
+    (env["d"] / "nvda-v2" / "model.joblib").write_bytes(b"tampered")
+    _, meta = registry.load_serving(env["d"])
+    assert meta["version"] == "nvda-v1"
+    assert registry.load(env["d"])["history"][-1]["action"] == "FALLBACK"
+    assert registry.rollback("test", env["d"]) is None  # nothing older than v1
+
+
+def test_rollback_to_previous_version(env, monkeypatch):
+    two_promoted(env, monkeypatch)
+    assert registry.rollback("manual test", env["d"]) == "nvda-v1"
+    assert registry.load_serving(env["d"])[1]["version"] == "nvda-v1"
